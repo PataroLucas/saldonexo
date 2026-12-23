@@ -1,0 +1,20 @@
+name: Java CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: jdbc:postgresql://localhost:5433/saldonexo
+      DATABASE_USER: app
+      DATABASE_PASSWORD: local-dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - run: docker compose up -d --wait
+      - run: mvn -B verify
+      - if: always()
+        run: docker compose down -v

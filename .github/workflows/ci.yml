@@ -1,20 +1,52 @@
 name: Java CI
 on: [push, pull_request]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
     env:
-      DATABASE_URL: jdbc:postgresql://localhost:5433/saldonexo
+      COMPOSE_PROJECT_NAME: sn_ci_${{ matrix.java }}
+      SN_PG_PORT: 15433
+      DATABASE_URL: jdbc:postgresql://127.0.0.1:15433/saldonexo
       DATABASE_USER: app
       DATABASE_PASSWORD: local-dev
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ matrix.java }}
           cache: maven
       - run: docker compose up -d --wait
-      - run: mvn -B verify
+      - run: mvn -B clean verify
+      - run: bash scripts/check-legacy.sh
+      - name: Require JDBC integration tests to run
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          required = {"BankIntegrationTest", "ConcurrencyTest", "RollbackTest", "LocalUserRegistrationHttpTest"}
+          suites = [ET.parse(p).getroot() for p in Path("target/surefire-reports").glob("TEST-*.xml")]
+          ran = {s.attrib["name"].rsplit(".", 1)[-1] for s in suites if int(s.get("tests", 0))}
+          if required - ran or any(int(s.get(k, 0)) for s in suites for k in ("skipped", "failures", "errors")):
+              raise SystemExit("Required integration tests missing or unsuccessful: " + ", ".join(sorted(required - ran)))
+          PY
       - if: always()
         run: docker compose down -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: saldonexo-java-${{ matrix.java }}
+          path: target/saldonexo-*.jar
+          if-no-files-found: error

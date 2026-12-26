@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: local-dev
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${SN_PG_PORT:-5433}:5432"
     volumes:
       - data:/var/lib/postgresql/data
     healthcheck:

@@ -3,8 +3,14 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
     env:
-      DATABASE_URL: jdbc:postgresql://localhost:5433/saldonexo
+      COMPOSE_PROJECT_NAME: sn_ci_${{ matrix.java }}
+      SN_PG_PORT: 15433
+      DATABASE_URL: jdbc:postgresql://localhost:15433/saldonexo
       DATABASE_USER: app
       DATABASE_PASSWORD: local-dev
     steps:
@@ -12,9 +18,17 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: ${{ matrix.java }}
           cache: maven
       - run: docker compose up -d --wait
       - run: mvn -B verify
+      - run: bash scripts/check-legacy.sh
+      - name: Require JDBC integration tests to run
+        run: |
+          test -f target/surefire-reports/br.com.patarolucas.conciliador.BankIntegrationTest.txt
+          if grep -R -E 'skipped="[1-9][0-9]*"' target/surefire-reports/TEST-*.xml; then
+            echo 'A test was skipped; PostgreSQL verification is required.'
+            exit 1
+          fi
       - if: always()
         run: docker compose down -v

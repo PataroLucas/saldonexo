@@ -201,7 +201,7 @@ docker compose stop
 
 Os testes com PostgreSQL descartável cobrem movimentações nos dois modos de isolamento, débito concorrente, falha entre débito e crédito, visibilidade de caixinhas e paginação com timestamps iguais. O roteiro HTTP verifica autenticação, CSRF, repetição de chaves e acesso entre titulares. Após depósito de 100, reserva de 25, resgate de 10 e envio de 30, Ana deve ter 55 livres e 15 reservados. Beto deve ter 30. Use apenas credenciais fictícias, sem publicar a aplicação ou encaminhar portas.
 
-O [GitHub Actions](https://github.com/PataroLucas/saldonexo/actions) sobe o PostgreSQL via Docker Compose e executa `mvn verify` a cada push e pull request. Após o build, `bash scripts/check-legacy.sh` usa a imagem local postgres:17-alpine em outro container descartável. O teste compara os dados originais após a migração e verifica o isolamento dos registros antigos sem atribuir titular.
+O [GitHub Actions](https://github.com/PataroLucas/saldonexo/actions) usa Java 17 e 21 e executa `mvn clean verify` com PostgreSQL descartável a cada push e pull request. A integração exige testes de cadastro, concorrência e rollback. O roteiro `scripts/check-legacy.sh` verifica a migração em outro banco descartável, comparando dados e saldos anteriores. Após os testes, a execução disponibiliza um JAR para cada versão de Java.
 
 ## Escopo do protótipo
 

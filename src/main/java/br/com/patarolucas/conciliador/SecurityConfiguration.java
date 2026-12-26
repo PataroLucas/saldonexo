@@ -11,6 +11,8 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 @Configuration
 public class SecurityConfiguration {
@@ -27,10 +29,17 @@ public class SecurityConfiguration {
         };
     }
 
-    @Bean SecurityFilterChain security(HttpSecurity http) throws Exception {
-        return http.authorizeHttpRequests(auth -> auth
-                .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                .anyRequest().authenticated())
+    @Bean SecurityFilterChain security(HttpSecurity http, Environment environment) throws Exception {
+        boolean registrationEnabled = environment.acceptsProfiles(Profiles.of("demo"))
+            && environment.getProperty("local.registration.enabled", Boolean.class, false);
+        return http.authorizeHttpRequests(auth -> {
+                auth.requestMatchers(HttpMethod.GET, "/actuator/health").permitAll();
+                if (registrationEnabled) {
+                    auth.requestMatchers(HttpMethod.GET, "/api/v1/csrf").permitAll();
+                    auth.requestMatchers(HttpMethod.POST, "/api/v1/users").permitAll();
+                }
+                auth.anyRequest().authenticated();
+            })
             .httpBasic(basic -> basic.authenticationEntryPoint((request,response,failure) ->
                 SecurityErrors.write(response,401,"AUTHENTICATION_REQUIRED","Autenticação necessária")))
             .formLogin(form -> form.disable())

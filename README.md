@@ -75,6 +75,7 @@ erDiagram
         text name
         text type "ACCOUNT ou POCKET"
         numeric balance "NUMERIC(18,2), saldo >= 0"
+        char currency "BRL ou USD para ACTIVE; NULL para LEGACY"
         uuid owner_id FK "Nulo somente em LEGACY"
         uuid parent_id FK "ACCOUNT proprietária da POCKET"
         numeric goal "Meta informativa"
@@ -94,7 +95,8 @@ erDiagram
 - Valores monetários usam `BigDecimal` no Java e `NUMERIC(18,2)` no PostgreSQL, com duas casas decimais
 - O banco impõe saldo não negativo, valor positivo e origem diferente do destino
 - Índices compostos em `(source, created_at)` e `(destination, created_at)` apoiam consultas de histórico
-- A moeda para operações novas é BRL. `DEMO_DEPOSIT` é fictício, único por titular e limitado a R$ 100,00.
+- A moeda padrão para contas novas é BRL. `DEMO_DEPOSIT` é fictício, único por titular e moeda: R$ 100,00 em BRL e USD 100,00 em USD.
+- Contas novas aceitam BRL (padrão) ou USD, ambas com duas casas. Caixinhas herdam a moeda da conta principal; moedas diferentes não podem ser transferidas ou reservadas entre si. Não existe câmbio. O depósito demo aceita a moeda da conta principal e tem teto nominal de 100 unidades nessa moeda.
 - Todo POST de criação ou movimento exige `Idempotency-Key`; repetir payload e chave devolve o resultado original.
 - HTTP Basic usa hashes BCrypt. CSRF vale para escritas, inclusive com Basic no browser; obtenha o token em `/api/v1/csrf`.
 
@@ -171,6 +173,8 @@ demo_pid=$!
 | Métricas | `/actuator/metrics` (Basic auth) |
 
 O PostgreSQL fica disponível em `127.0.0.1:${SN_PG_PORT}`. Senhas demo são obrigatórias, nunca têm valor padrão e ficam persistidas somente como BCrypt. O provisionamento não troca senhas já gravadas.
+
+O cadastro local é desligado por padrão. Para habilitá-lo, use somente o perfil demo, defina `LOCAL_REGISTRATION_ENABLED=true` e mantenha `SERVER_ADDRESS=127.0.0.1` (ou `::1`). Com a opção ligada, a aplicação falha ao iniciar se o bind não for loopback. `POST /api/v1/users` exige CSRF mesmo sem autenticação; obtenha cookie e token em `GET /api/v1/csrf`, envie o token no header indicado e cadastre `{"login":"carol","password":"uma-senha-com-12-caracteres"}`. Login é aparado e normalizado para minúsculas, aceita 3–32 caracteres ASCII (`a-z`, `0-9`, `.`, `_`, `-`), exceto `ana` e `beto`; senha aceita 12–72 bytes UTF-8. A resposta contém somente ID e login. Login já usado recebe conflito genérico. O cadastro não cria conta nem saldo; use HTTP Basic depois do cadastro.
 
 ## Exemplo prático da API
 

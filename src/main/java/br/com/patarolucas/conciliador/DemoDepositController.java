@@ -40,23 +40,38 @@ final class DemoDepositController {
         BigDecimal amount;
         try { amount = request.amount().setScale(2, RoundingMode.UNNECESSARY); }
         catch (ArithmeticException exception) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use até duas casas decimais"); }
-        if (amount.precision() > 18 || amount.compareTo(new BigDecimal("100.00")) > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Limite de depósito excedido");
+        if (amount.precision() > 18) throw new ResponseStatusException(HttpStatus.CONFLICT, "Limite de depósito excedido");
         UUID actor = database.queryForObject("SELECT id FROM users WHERE login=?", UUID.class,
             SecurityContextHolder.getContext().getAuthentication().getName());
+        var destination = database.queryForList("SELECT currency FROM accounts WHERE id=? AND owner_id=? AND state='ACTIVE' AND type='ACCOUNT'",
+            request.destination(), actor);
+        if (destination.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conta inexistente");
+        String currency = String.valueOf(destination.get(0).get("currency"));
+        if (!"BRL".equals(currency) && !"USD".equals(currency)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Operação incompatível");
+        BigDecimal cap = new BigDecimal("100.00");
+        if (amount.compareTo(cap) > 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "Limite de depósito excedido");
         var transaction = new TransactionTemplate(manager);
-        String canonical = "POST /api/v1/demo/deposits|" + request.destination() + "|" + amount.toPlainString();
-        return transaction.execute(status -> idempotency.execute(actor, key, canonical, () -> {
-            database.queryForObject("SELECT id FROM users WHERE id=? FOR UPDATE",UUID.class,actor);
-            var account = database.queryForList("SELECT id FROM accounts WHERE id=? AND owner_id=? AND state='ACTIVE' AND type='ACCOUNT' FOR UPDATE", request.destination(), actor);
-            if (account.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conta inexistente");
-            if (database.queryForObject("SELECT count(*) FROM transfers WHERE actor_id=? AND kind='DEMO_DEPOSIT'", Integer.class, actor) > 0) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Depósito demo já utilizado");
-            }
-            database.update("UPDATE accounts SET balance=balance+? WHERE id=? AND owner_id=?", amount, request.destination(), actor);
-            UUID operation = UUID.randomUUID();
-            database.update("INSERT INTO transfers(id,source,destination,amount,kind,actor_id,currency) VALUES (?,NULL,?,?,'DEMO_DEPOSIT',?,'BRL')",
-                operation, request.destination(), amount, actor);
-            return Map.of("id", operation, "amount", amount, "kind", "DEMO_DEPOSIT", "status", "COMPLETED");
-        }));
+        String canonical = "POST /api/v1/demo/deposits|" + request.destination() + "|" + amount.toPlainString()
+            + ("USD".equals(currency) ? "|USD" : "");
+        return transaction.execute(status -> {
+            // Serialize deposits before the idempotency row takes a foreign-key lock on the actor.
+            database.queryForObject("SELECT id FROM users WHERE id=? FOR NO KEY UPDATE", UUID.class, actor);
+            return idempotency.execute(actor, key, canonical, () -> {
+                var account = database.queryForList("SELECT id,currency FROM accounts WHERE id=? AND owner_id=? AND state='ACTIVE' AND type='ACCOUNT' FOR UPDATE", request.destination(), actor);
+                if (account.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conta inexistente");
+                String lockedCurrency = String.valueOf(account.get(0).get("currency"));
+                if (!currency.equals(lockedCurrency)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Operação incompatível");
+                if (database.queryForObject("SELECT count(*) FROM transfers WHERE actor_id=? AND currency=? AND kind='DEMO_DEPOSIT'", Integer.class, actor, currency) > 0) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Depósito demo já utilizado");
+                }
+                int credited = database.update("UPDATE accounts SET balance=balance+? WHERE id=? AND owner_id=? AND currency=?", amount, request.destination(), actor, currency);
+                if (credited != 1) throw new IllegalStateException("Depósito não foi aplicado à conta");
+                UUID operation = UUID.randomUUID();
+                int journaled = database.update("INSERT INTO transfers(id,source,destination,amount,kind,actor_id,currency) VALUES (?,NULL,?,?,'DEMO_DEPOSIT',?,?)",
+                    operation, request.destination(), amount, actor, currency);
+                if (journaled != 1) throw new IllegalStateException("Lançamento demo não foi gravado");
+                return Map.of("id", operation, "amount", amount, "kind", "DEMO_DEPOSIT", "currency", currency, "status", "COMPLETED");
+            });
+        });
     }
 }

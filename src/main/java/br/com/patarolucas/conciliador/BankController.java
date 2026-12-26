@@ -3,6 +3,7 @@ package br.com.patarolucas.conciliador;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.sql.SQLException;
@@ -35,8 +36,11 @@ public class BankController {
         this.idempotency = idempotency;
     }
 
-    public record AccountRequest(String name, String type, BigDecimal initialBalance, UUID parentId, BigDecimal goal) {
-        public AccountRequest(String name, String type, BigDecimal initialBalance) { this(name, type, initialBalance, null, null); }
+    public record AccountRequest(String name, String type, BigDecimal initialBalance, UUID parentId, BigDecimal goal, String currency) {
+        public AccountRequest(String name, String type, BigDecimal initialBalance) { this(name, type, initialBalance, null, null, null); }
+        public AccountRequest(String name, String type, BigDecimal initialBalance, UUID parentId, BigDecimal goal) {
+            this(name, type, initialBalance, parentId, goal, null);
+        }
     }
     public record TransferRequest(UUID source, UUID destination, BigDecimal amount, Boolean serializable) {
         public TransferRequest {
@@ -53,25 +57,36 @@ public class BankController {
             throw invalid("Informe nome e tipo ACCOUNT ou POCKET");
         }
         if (request.initialBalance() != null && request.initialBalance().signum() != 0) throw invalid("Saldo inicial não é permitido");
+        String requestedCurrency = normalizeCurrency(request.currency());
         BigDecimal normalizedGoal = request.goal() == null ? null : money(request.goal(), false);
         UUID owner = currentOwner();
         var transaction = new TransactionTemplate(manager);
-        String canonical = "POST /api/v1/accounts|" + request.name().trim() + "|" + request.type() + "|" + request.parentId() + "|" + normalizedGoal;
-        return transaction.execute(status -> idempotency.execute(owner, key, canonical, () -> {
-        BigDecimal balance = BigDecimal.ZERO.setScale(2);
-        BigDecimal goal = request.goal() == null ? null : money(request.goal(), false);
-        if ("ACCOUNT".equals(request.type()) && (request.parentId() != null || goal != null)) throw invalid("Conta principal não aceita pai ou meta");
-        if ("POCKET".equals(request.type())) {
-            if (request.parentId() == null || goal == null) throw invalid("Caixinha exige conta principal e meta positiva");
-            Integer parent = database.query("SELECT 1 FROM accounts WHERE id=? AND owner_id=? AND state='ACTIVE' AND type='ACCOUNT' FOR UPDATE",
-                rows -> rows.next() ? 1 : null, request.parentId(), owner);
-            if (parent == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conta inexistente");
-        }
-        UUID id = UUID.randomUUID();
-        database.update("INSERT INTO accounts(id,name,type,balance,owner_id,parent_id,goal,currency,state) VALUES (?,?,?,?,?,?,?,?, 'ACTIVE')",
-            id, request.name().trim(), request.type(), balance, owner, request.parentId(), goal, "BRL");
-        return account(id);
-        }));
+        return transaction.execute(status -> {
+            BigDecimal goal = request.goal() == null ? null : money(request.goal(), false);
+            String currency = requestedCurrency == null ? "BRL" : requestedCurrency;
+            if ("ACCOUNT".equals(request.type()) && (request.parentId() != null || goal != null)) throw invalid("Conta principal não aceita pai ou meta");
+            if ("POCKET".equals(request.type())) {
+                if (request.parentId() == null || goal == null) throw invalid("Caixinha exige conta principal e meta positiva");
+                List<String> parents = database.query("SELECT currency FROM accounts WHERE id=? AND owner_id=? AND state='ACTIVE' AND type='ACCOUNT' FOR UPDATE",
+                    (rows, index) -> rows.getString(1), request.parentId(), owner);
+                if (parents.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conta inexistente");
+                String parentCurrency = parents.get(0);
+                if (requestedCurrency != null && !requestedCurrency.equals(parentCurrency)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Operação incompatível");
+                }
+                currency = parentCurrency;
+            }
+            final String effectiveCurrency = currency;
+            String canonical = "POST /api/v1/accounts|" + request.name().trim() + "|" + request.type() + "|" + request.parentId() + "|" + normalizedGoal
+                + ("USD".equals(effectiveCurrency) ? "|USD" : "");
+            return idempotency.execute(owner, key, canonical, () -> {
+                BigDecimal balance = BigDecimal.ZERO.setScale(2);
+                UUID id = UUID.randomUUID();
+                database.update("INSERT INTO accounts(id,name,type,balance,owner_id,parent_id,goal,currency,state) VALUES (?,?,?,?,?,?,?,?, 'ACTIVE')",
+                    id, request.name().trim(), request.type(), balance, owner, request.parentId(), goal, effectiveCurrency);
+                return account(id);
+            });
+        });
     }
 
     public Map<String,Object> create(AccountRequest request) { return create(request, null); }
@@ -148,20 +163,30 @@ public class BankController {
         for (int attempt = 0; attempt < 2; attempt++) {
           try {
             return transaction.execute(status -> {
-                String canonical = "POST /api/v1/transfers|" + request.source() + "|" + request.destination() + "|" + amount.toPlainString() + "|" + request.serializable();
+                List<String> sourceCurrencies = database.query(
+                    "SELECT currency FROM accounts WHERE id=? AND owner_id=? AND state='ACTIVE'",
+                    (rows, index) -> rows.getString(1), request.source(), owner);
+                if (sourceCurrencies.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conta inexistente");
+                String sourceCurrency = sourceCurrencies.get(0);
+                String canonical = "POST /api/v1/transfers|" + request.source() + "|" + request.destination() + "|" + amount.toPlainString() + "|" + request.serializable()
+                    + ("USD".equals(sourceCurrency) ? "|USD" : "");
                 return idempotency.execute(owner, key, canonical, () -> {
                 // Lock both accounts in a deterministic database order to avoid opposite-direction deadlocks.
-                var accounts = database.queryForList("SELECT id,balance,type,parent_id,owner_id FROM accounts WHERE id IN (?,?) AND state='ACTIVE' ORDER BY id FOR UPDATE",
+                var accounts = database.queryForList("SELECT id,balance,type,parent_id,owner_id,currency FROM accounts WHERE id IN (?,?) AND state='ACTIVE' ORDER BY id FOR UPDATE",
                     request.source(),request.destination());
                 if (accounts.size() != 2) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Conta inexistente");
                 var source = accounts.stream().filter(row -> request.source().equals(row.get("id"))).findFirst().orElseThrow();
                 var destination = accounts.stream().filter(row -> request.destination().equals(row.get("id"))).findFirst().orElseThrow();
                 if (!owner.equals(source.get("owner_id"))) throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Conta inexistente");
-                String sourceType = String.valueOf(source.get("type"));
                 String destinationType = String.valueOf(destination.get("type"));
                 if ("POCKET".equals(destinationType) && !owner.equals(destination.get("owner_id"))) {
                     throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Conta inexistente");
                 }
+                if (!source.get("currency").equals(destination.get("currency"))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Operação incompatível");
+                }
+                String currency = String.valueOf(source.get("currency"));
+                String sourceType = String.valueOf(source.get("type"));
                 String kind;
                 if ("ACCOUNT".equals(sourceType) && "ACCOUNT".equals(destinationType)) kind = "TRANSFER";
                 else if ("ACCOUNT".equals(sourceType) && "POCKET".equals(destinationType)
@@ -177,8 +202,8 @@ public class BankController {
                 int credited = database.update("UPDATE accounts SET balance=balance+? WHERE id=? AND state='ACTIVE'", amount,request.destination());
                 if (credited != 1) throw new IllegalStateException("Crédito não foi aplicado a uma conta ativa");
                 UUID id = UUID.randomUUID();
-                int journaled = database.update("INSERT INTO transfers(id,source,destination,amount,kind,actor_id,currency) VALUES (?,?,?,?,?,?,'BRL')",
-                    id,request.source(),request.destination(),amount,kind,owner);
+                int journaled = database.update("INSERT INTO transfers(id,source,destination,amount,kind,actor_id,currency) VALUES (?,?,?,?,?,?,?)",
+                    id,request.source(),request.destination(),amount,kind,owner,currency);
                 if (journaled != 1) throw new IllegalStateException("Lançamento não foi gravado");
                 return Map.of("id",id,"amount",amount,"kind",kind,"status","COMPLETED");
                 });
@@ -232,5 +257,12 @@ public class BankController {
         } catch (ArithmeticException exception) {
             throw invalid("Use até duas casas decimais");
         }
+    }
+
+    private static String normalizeCurrency(String value) {
+        if (value == null) return null;
+        String currency = value.trim().toUpperCase(Locale.ROOT);
+        if (!List.of("BRL", "USD").contains(currency)) throw invalid("Moeda inválida");
+        return currency;
     }
 }

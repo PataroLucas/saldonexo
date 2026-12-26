@@ -19,7 +19,7 @@ import org.springframework.stereotype.Component;
 @Component
 @Order(10)
 public final class SchemaMigrations implements ApplicationRunner {
-    private static final String[] MIGRATIONS = {"db/migration/V1__legacy_schema.sql", "db/migration/V2__ownership.sql", "db/migration/V3__requests.sql"};
+    private static final String[] MIGRATIONS = {"db/migration/V1__legacy_schema.sql", "db/migration/V2__ownership.sql", "db/migration/V3__requests.sql", "db/migration/V4__currency.sql", "db/migration/V5__demo_deposit_currency.sql"};
     private final DataSource dataSource;
 
     public SchemaMigrations(DataSource dataSource) {
@@ -49,13 +49,14 @@ public final class SchemaMigrations implements ApplicationRunner {
                         statement.executeUpdate();
                     }
                 }
-                if (!installed(connection, 2)) {
-                    runSql(connection, readMigration(MIGRATIONS[1]));
-                    try (var statement = connection.prepareStatement("INSERT INTO schema_migrations(version) VALUES (2)")) { statement.executeUpdate(); }
-                }
-                if (!installed(connection, 3)) {
-                    runSql(connection, readMigration(MIGRATIONS[2]));
-                    try (var statement = connection.prepareStatement("INSERT INTO schema_migrations(version) VALUES (3)")) { statement.executeUpdate(); }
+                for (int version = 2; version <= MIGRATIONS.length; version++) {
+                    if (!installed(connection, version)) {
+                        runSql(connection, readMigration(MIGRATIONS[version - 1]));
+                        try (var statement = connection.prepareStatement("INSERT INTO schema_migrations(version) VALUES (?)")) {
+                            statement.setInt(1, version);
+                            statement.executeUpdate();
+                        }
+                    }
                 }
                 connection.commit();
             } catch (SQLException | IOException | RuntimeException exception) {

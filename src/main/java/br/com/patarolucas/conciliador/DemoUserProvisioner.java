@@ -9,6 +9,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.core.env.Environment;
 
 @Component
 @Profile("demo")
@@ -16,7 +17,10 @@ import org.springframework.stereotype.Component;
 public final class DemoUserProvisioner implements ApplicationRunner {
     private final JdbcTemplate database;
     private final PasswordEncoder encoder;
-    public DemoUserProvisioner(JdbcTemplate database, PasswordEncoder encoder) { this.database = database; this.encoder = encoder; }
+    private final Environment environment;
+    public DemoUserProvisioner(JdbcTemplate database, PasswordEncoder encoder, Environment environment) {
+        this.database = database; this.encoder = encoder; this.environment = environment;
+    }
 
     @Override public void run(ApplicationArguments args) {
         provision("ana", required("DEMO_ANA_PASSWORD"));
@@ -28,8 +32,8 @@ public final class DemoUserProvisioner implements ApplicationRunner {
         database.update("INSERT INTO users(id,login,password_hash) VALUES (?,?,?) ON CONFLICT(login) DO NOTHING",
             id, login, encoder.encode(password));
     }
-    private static String required(String key) {
-        String value = System.getenv(key);
+    private String required(String key) {
+        String value = environment.getProperty(key);
         if (value == null || value.isBlank()) throw new IllegalStateException(key + " must be set for the demo profile");
         return value;
     }

@@ -24,6 +24,7 @@ public class ApiErrors {
             case 404 -> "NOT_FOUND";
             case 409 -> reason.contains("Saldo insuficiente") ? "INSUFFICIENT_FUNDS"
                 : reason.contains("IDEMPOTENCY_CONFLICT") ? "IDEMPOTENCY_CONFLICT"
+                : reason.contains("LOGIN_UNAVAILABLE") ? "LOGIN_UNAVAILABLE"
                 : reason.contains("Limite") ? "LIMIT_EXCEEDED" : "CONFLICT";
             default -> "REQUEST_FAILED";
         };
